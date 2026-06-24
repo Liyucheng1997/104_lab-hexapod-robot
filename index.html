@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>仿生六足机器人 · Bionic Hexapod</title>
+  <style>
+    :root {
+      --panel-bg: rgba(16, 22, 30, 0.82);
+      --panel-border: rgba(120, 200, 255, 0.18);
+      --accent: #4fd1c5;
+      --accent-2: #f6a35c;
+      --text: #d7e3ee;
+      --text-dim: #8a9bab;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #05080c; }
+    body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text); }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; }
+
+    .panel {
+      position: fixed;
+      backdrop-filter: blur(10px);
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 14px;
+      box-shadow: 0 8px 40px rgba(0,0,0,0.45);
+      padding: 14px 16px;
+      user-select: none;
+    }
+
+    #hud { top: 16px; left: 16px; width: 280px; }
+    #hud h1 {
+      font-size: 15px; margin: 0 0 2px; letter-spacing: .5px;
+      color: #fff; font-weight: 600;
+    }
+    #hud .sub { font-size: 11px; color: var(--text-dim); margin-bottom: 12px; }
+
+    .row { display: flex; align-items: center; justify-content: space-between; margin: 9px 0; font-size: 12.5px; }
+    .row label { color: var(--text-dim); }
+    .seg { display: flex; gap: 4px; }
+    .seg button {
+      background: rgba(255,255,255,0.05); color: var(--text-dim);
+      border: 1px solid transparent; border-radius: 8px; padding: 4px 9px;
+      font-size: 11.5px; cursor: pointer; transition: all .15s;
+    }
+    .seg button.active { background: var(--accent); color: #05241f; font-weight: 600; }
+    .seg button:hover { color: var(--text); }
+
+    input[type=range] { width: 130px; accent-color: var(--accent); }
+    .val { width: 38px; text-align: right; color: var(--accent); font-variant-numeric: tabular-nums; }
+
+    .toggle { display:flex; gap:6px; flex-wrap:wrap; }
+    .toggle button {
+      background: rgba(255,255,255,0.05); color: var(--text-dim);
+      border: 1px solid var(--panel-border); border-radius: 8px; padding: 5px 10px;
+      font-size: 11.5px; cursor: pointer;
+    }
+    .toggle button.active { color: var(--accent-2); border-color: var(--accent-2); }
+
+    #help { bottom: 16px; left: 16px; font-size: 12px; line-height: 1.7; color: var(--text-dim); }
+    #help b { color: var(--text); }
+    kbd {
+      background: rgba(255,255,255,0.08); border: 1px solid var(--panel-border);
+      border-radius: 5px; padding: 1px 7px; font-family: inherit; color: var(--text); font-size: 11px;
+    }
+
+    #stats { top: 16px; right: 16px; font-size: 11.5px; line-height: 1.7; width: 170px; }
+    #stats .k { color: var(--text-dim); }
+    #stats .v { color: var(--accent); float: right; font-variant-numeric: tabular-nums; }
+
+    #loading {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: #05080c; color: var(--text-dim); font-size: 14px; z-index: 50;
+      transition: opacity .6s; letter-spacing: 1px;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="loading">正在装载六足机器人…</div>
+
+  <div id="hud" class="panel">
+    <h1>仿生六足机器人</h1>
+    <div class="sub">Bionic Hexapod · IK 步态 · 地形自适应</div>
+
+    <div class="row">
+      <label>步态 Gait</label>
+      <div class="seg" id="gait">
+        <button data-g="tripod" class="active">三角</button>
+        <button data-g="ripple">波纹</button>
+        <button data-g="wave">行波</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <label>步速 Speed</label>
+      <input id="speed" type="range" min="0.4" max="3" step="0.05" value="1.4" />
+      <span class="val" id="speedV">1.4</span>
+    </div>
+    <div class="row">
+      <label>抬腿 Step H.</label>
+      <input id="lift" type="range" min="0.2" max="1.2" step="0.05" value="0.6" />
+      <span class="val" id="liftV">0.6</span>
+    </div>
+    <div class="row">
+      <label>步幅 Stride</label>
+      <input id="stride" type="range" min="0.5" max="1.6" step="0.05" value="0.95" />
+      <span class="val" id="strideV">0.95</span>
+    </div>
+    <div class="row">
+      <label>离地 Ride H.</label>
+      <input id="ride" type="range" min="0.7" max="2.0" step="0.05" value="1.35" />
+      <span class="val" id="rideV">1.35</span>
+    </div>
+
+    <div class="row">
+      <label>显示</label>
+      <div class="toggle" id="toggles">
+        <button data-t="follow" class="active">跟随</button>
+        <button data-t="adapt" class="active">姿态</button>
+        <button data-t="targets">落点</button>
+      </div>
+    </div>
+    <div class="row">
+      <button id="regen" class="seg" style="width:100%"><span style="padding:2px 8px">↻ 重新生成地形</span></button>
+    </div>
+  </div>
+
+  <div id="stats" class="panel">
+    <div><span class="k">线速度</span><span class="v" id="sVel">0.0</span></div>
+    <div><span class="k">朝向</span><span class="v" id="sHead">0°</span></div>
+    <div><span class="k">地面高度</span><span class="v" id="sGround">0.0</span></div>
+    <div><span class="k">支撑足</span><span class="v" id="sStance">6</span></div>
+    <div><span class="k">FPS</span><span class="v" id="sFps">60</span></div>
+  </div>
+
+  <div id="help" class="panel">
+    <div><b>移动</b> &nbsp; <kbd>W</kbd><kbd>S</kbd> 前后 &nbsp; <kbd>A</kbd><kbd>D</kbd> 转向 &nbsp; <kbd>Q</kbd><kbd>E</kbd> 平移</div>
+    <div><b>视角</b> &nbsp; 鼠标左键拖拽旋转 · 滚轮缩放 · 右键平移</div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/"
+    }
+  }
+  </script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+
+# Local preview/launch config (machine-specific)
+.claude/
+
+# Node (if added later)
+node_modules/
