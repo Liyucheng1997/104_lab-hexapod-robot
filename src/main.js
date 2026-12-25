@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createStage } from './Stage.js';
 import { Terrain } from './Terrain.js';
 import { Hexapod } from './Hexapod.js';
 import { GaitController } from './GaitController.js';
@@ -8,61 +9,38 @@ import { GaitController } from './GaitController.js';
 // Scene
 // ---------------------------------------------------------------------------
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0a1016);
-scene.fog = new THREE.FogExp2(0x0a1016, 0.011);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
 document.getElementById('app').appendChild(renderer.domElement);
 
-const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 500);
-camera.position.set(8, 6, 10);
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 500);
+camera.position.set(6.1, 3.2, 8.0);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.maxPolarAngle = Math.PI * 0.49;
-controls.minDistance = 4;
+controls.minDistance = 2.5;
 controls.maxDistance = 40;
 
-// ---------------------------------------------------------------------------
-// Lighting
-// ---------------------------------------------------------------------------
-scene.add(new THREE.HemisphereLight(0x8fb6d8, 0x2a261f, 0.7));
-
-const sun = new THREE.DirectionalLight(0xfff0d8, 2.4);
-sun.position.set(14, 22, 8);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.near = 1;
-sun.shadow.camera.far = 80;
-const sc = 22;
-sun.shadow.camera.left = -sc; sun.shadow.camera.right = sc;
-sun.shadow.camera.top = sc; sun.shadow.camera.bottom = -sc;
-sun.shadow.bias = -0.0004;
-scene.add(sun);
-scene.add(sun.target);
-
-const rim = new THREE.DirectionalLight(0x4fd1c5, 0.6);
-rim.position.set(-10, 6, -8);
-scene.add(rim);
+const stage = createStage({ renderer, scene, camera });
 
 // ---------------------------------------------------------------------------
 // World + robot
 // ---------------------------------------------------------------------------
-const terrain = new Terrain(scene, { size: 90, seg: 220, seed: 7 });
+const terrain = new Terrain(scene, { size: 150, seg: 360, seed: 7 });
 const robot = new Hexapod(scene);
+stage.attachHeadlights(robot.head);
 
 // World-space foot landing markers.
 const markerGeo = new THREE.RingGeometry(0.12, 0.2, 18);
 markerGeo.rotateX(-Math.PI / 2);
 for (const leg of robot.legs) {
-  const m = new THREE.Mesh(markerGeo, new THREE.MeshBasicMaterial({ color: 0x4fd1c5, transparent: true, opacity: 0.8 }));
+  const m = new THREE.Mesh(markerGeo, new THREE.MeshBasicMaterial({
+    color: 0x4fd1c5, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
   m.visible = false;
   scene.add(m);
   leg.marker = m;
@@ -86,7 +64,7 @@ window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 function readInput() {
   const fwd = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
   const turn = (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0) - (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0);
-  const strafe = (keys['KeyE'] ? 1 : 0) - (keys['KeyQ'] ? 1 : 0);
+  const strafe = (keys['KeyQ'] ? 1 : 0) - (keys['KeyE'] ? 1 : 0); // facing +Z, the robot's left is +X
   target.vz = fwd * maxSpeed;       // body-frame forward = +Z
   target.vx = strafe * maxSpeed * 0.7;
   target.omega = turn * 1.1;
@@ -96,7 +74,7 @@ function readInput() {
 // Body pose: ride height + terrain-following pitch & roll
 // ---------------------------------------------------------------------------
 let rideHeight = 1.35;
-const up = new THREE.Vector3(0, 1, 0);
+robot.root.rotation.order = 'YXZ'; // heading first, then pitch/roll about the body's own axes
 
 function updateBodyPose() {
   const cosH = Math.cos(body.heading), sinH = Math.sin(body.heading);
@@ -173,7 +151,12 @@ const sFps = document.getElementById('sFps');
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  frame(Math.min(clock.getDelta(), 0.05));
+}
+
+let time = 0;
+function frame(dt) {
+  time += dt;
 
   readInput();
   // Smoothly approach the commanded velocity.
@@ -191,6 +174,19 @@ function animate() {
   updateBodyPose();
   robot.root.updateMatrixWorld(true); // legs need fresh matrices for IK
   gait.update(dt, robot, terrain, body, opts);
+  robot.update(time, dt, body);
+
+  // Feed the ground shader: scan origin and foot contacts.
+  terrain.uniforms.uTime.value = time;
+  terrain.uniforms.uRobot.value.copy(robot.root.position);
+  robot.legs.forEach((leg, i) => {
+    const f = terrain.uniforms.uFeet.value[i];
+    if (leg.swinging) f.w = 1000;                 // airborne: no ring
+    else {
+      if (f.w > 100) f.w = 0;                     // touchdown
+      f.set(leg.footTarget.x, leg.footTarget.y, leg.footTarget.z, Math.min(f.w + dt, 99));
+    }
+  });
 
   // Camera follow.
   if (opts.follow) {
@@ -199,11 +195,8 @@ function animate() {
   }
   controls.update();
 
-  // Keep the sun's shadow frustum on the robot.
-  sun.position.set(body.posX + 14, 22, body.posZ + 8);
-  sun.target.position.set(body.posX, 0, body.posZ);
-
-  renderer.render(scene, camera);
+  stage.update(time, dt, robot.root.position);
+  stage.render();
 
   // HUD stats.
   fpsT += dt; fpsN++;
@@ -217,7 +210,7 @@ function animate() {
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  stage.resize(window.innerWidth, window.innerHeight);
 });
 
 // hide loader once first frame is ready
@@ -226,5 +219,8 @@ requestAnimationFrame(() => {
   loading.style.opacity = '0';
   setTimeout(() => loading.remove(), 600);
 });
+
+// Test hook: open index.html#debug to drive frames by hand from the console.
+if (location.hash === '#debug') window.__hexapod = { frame, robot, body, terrain, gait, camera, controls, stage, renderer, scene, opts };
 
 animate();

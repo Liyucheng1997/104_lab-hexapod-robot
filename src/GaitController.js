@@ -27,6 +27,8 @@ export class GaitController {
     this.maxCadence = 2.2;
     this.stanceCount = 6;
 
+    this.strides = Array.from({ length: 6 }, () => new THREE.Vector2()); // per-leg, body frame
+
     this._w = new THREE.Vector3();   // scratch world target
   }
 
@@ -50,6 +52,12 @@ export class GaitController {
     const cosH = Math.cos(body.heading), sinH = Math.sin(body.heading);
     let stance = 0;
 
+    // Coming to a halt: airborne feet are lowered as the body slows, and below
+    // walking speed every foot keeps its place instead of creeping back home.
+    const moving = effSpeed > 0.02;
+    const liftScale = THREE.MathUtils.smoothstep(effSpeed, 0.02, 0.25);
+    const blend = 1 - Math.exp(-12 * dt);
+
     for (let i = 0; i < hexapod.legs.length; i++) {
       const leg = hexapod.legs[i];
       const home = hexapod.homeLocal[i]; // body-frame XZ (Vector2)
@@ -58,39 +66,41 @@ export class GaitController {
       //   v_i = (vx + omega*z, vz - omega*x)
       const velX = body.vx + body.omega * home.y;
       const velZ = body.vz - body.omega * home.x;
-      const strideX = velX * stanceDuration;
-      const strideZ = velZ * stanceDuration;
+      const stride = this.strides[i];
+      if (moving) {
+        stride.x += (velX * stanceDuration - stride.x) * blend;
+        stride.y += (velZ * stanceDuration - stride.y) * blend;
+      }
 
       // Phase -> offset factor along the stride (front:+0.5 ... back:-0.5).
       const lp = (this.phase + offsets[i]) % 1;
-      let factor, lift, swinging;
+      let factor, lift;
       if (lp < duty) {                       // STANCE: sweep front -> back
         const t = lp / duty;
         factor = 0.5 - t;
         lift = 0;
-        swinging = false;
-        stance++;
       } else {                               // SWING: return back -> front + arc
         const t = (lp - duty) / (1 - duty);
         factor = -0.5 + t;
-        lift = Math.sin(Math.PI * t) * this.stepHeight;
-        swinging = true;
+        lift = Math.sin(Math.PI * t) * this.stepHeight * liftScale;
       }
 
       // Foot position in body frame, then rotate by heading into the world.
-      const fxLocal = home.x + strideX * factor;
-      const fzLocal = home.y + strideZ * factor;
+      const fxLocal = home.x + stride.x * factor;
+      const fzLocal = home.y + stride.y * factor;
       const worldX = body.posX + (fxLocal * cosH + fzLocal * sinH);
       const worldZ = body.posZ + (-fxLocal * sinH + fzLocal * cosH);
       const groundY = terrain.height(worldX, worldZ);
 
       this._w.set(worldX, groundY + lift, worldZ);
       leg.solveIK(this._w);
+      leg.swinging = lift > 0.01;
+      if (!leg.swinging) stance++;
 
       if (leg.marker) {
         leg.marker.position.set(worldX, groundY + 0.02, worldZ);
         leg.marker.visible = showTargets;
-        leg.marker.material.color.setHex(swinging ? 0xf6a35c : 0x4fd1c5);
+        leg.marker.material.color.setHex(leg.swinging ? 0xf6a35c : 0x4fd1c5);
       }
     }
     this.stanceCount = stance;
